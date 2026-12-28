@@ -73,7 +73,7 @@ namespace
     }
 
     // Upgrade `defender` to `newTier` if it is a lower tier of one of the chains of `team`.
-    // Dead defenders only get their original entry moved up, see ip_av_quests_defenders for their respawn.
+    // Dead defenders only get their original entry moved up, see ip_av_quests_defenders and ip_av_quests_bg for their respawn.
     bool UpgradeDefender(Creature* defender, TeamId team, uint8 newTier)
     {
         auto const& chains = team == TEAM_ALLIANCE ? AV_ALLIANCE_DEFENDER_CHAINS : AV_HORDE_DEFENDER_CHAINS;
@@ -109,12 +109,32 @@ namespace
         return false;
     }
 
-    // Upgrade every DB-spawned defender of `team` to `newTier`, summons are not effected.
-    void UpgradeDefenders(Battleground* bg, TeamId team, uint8 newTier)
+    // Upgrade every DB-spawned defender of `team` and the core's static guards to `newTier`, summons are not effected.
+    void UpgradeDefenders(Battleground* bg, AVQuestState& state, TeamId team, uint8 newTier)
     {
         for (auto const& pair : bg->GetBgMap()->GetCreatureBySpawnIdStore())
             if (Creature* defender = pair.second)
                 UpgradeDefender(defender, team, newTier);
+
+        for (ObjectGuid const& guid : bg->BgCreatures)
+        {
+            Creature* guard = bg->GetBgMap()->GetCreature(guid);
+            if (guard && UpgradeDefender(guard, team, newTier) && !guard->IsAlive())
+                state.deadStaticGuards.insert(guid);
+        }
+    }
+
+    void UpgradeRespawnedDefender(Creature* defender, AVQuestState const& state)
+    {
+        for (TeamId team : { TEAM_ALLIANCE, TEAM_HORDE })
+        {
+            if (UpgradeDefender(defender, team, state.defenderTier[team]))
+            {
+                if (defender->IsAlive())
+                    defender->SetFullHealth(); // UpdateEntry() keeps the health of the old tier
+                return;
+            }
+        }
     }
 
     void HandleBossTurnIn(Player* player, AVQuestState& state, TeamId team, uint32 points)
@@ -559,7 +579,7 @@ public:
             if (state && UpgradeReady(*state, team))
             {
                 ++state->defenderTier[team];
-                UpgradeDefenders(player->GetBattleground(), team, state->defenderTier[team]);
+                UpgradeDefenders(player->GetBattleground(), *state, team, state->defenderTier[team]);
                 creature->SetNpcFlag(UNIT_NPC_FLAG_QUESTGIVER); // resume turn-ins
             }
             if (state)
@@ -591,7 +611,7 @@ private:
     }
 };
 
-// The per-match state lives as long as the BG. Both hooks run in the world thread, outside the map updates.
+// The per-match state lives as long as the BG. All hooks run in the world thread, outside the map updates.
 class ip_av_quests_bg : public AllBattlegroundScript
 {
 public:
@@ -601,6 +621,25 @@ public:
     {
         if (bg && bg->GetBgTypeID(true) == BATTLEGROUND_AV)
             avState.try_emplace(bg->GetInstanceID());
+    }
+
+    // The core respawns a static guard in place with its old entry, so one that was dead at an upgrade is upgraded here.
+    void OnBattlegroundUpdate(Battleground* bg, uint32 /*diff*/) override
+    {
+        AVQuestState* state = FindAVState(bg);
+        if (!state)
+            return;
+
+        std::erase_if(state->deadStaticGuards, [&](ObjectGuid const& guid)
+        {
+            Creature* guard = bg->GetBgMap()->GetCreature(guid);
+            if (guard && !guard->IsAlive())
+                return false;
+
+            if (guard)
+                UpgradeRespawnedDefender(guard, *state);
+            return true;
+        });
     }
 
     void OnBattlegroundDestroy(Battleground* bg) override
@@ -626,15 +665,7 @@ public:
         if (!state)
             return;
 
-        for (TeamId team : { TEAM_ALLIANCE, TEAM_HORDE })
-        {
-            if (UpgradeDefender(creature, team, state->defenderTier[team]))
-            {
-                if (creature->IsAlive())
-                    creature->SetFullHealth(); // UpdateEntry() keeps the health of the old tier
-                return;
-            }
-        }
+        UpgradeRespawnedDefender(creature, *state);
     }
 };
 

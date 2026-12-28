@@ -6,6 +6,7 @@
 #ifndef MOD_IP_AV_QUESTS_H
 #define MOD_IP_AV_QUESTS_H
 
+#include "ObjectGuid.h"
 #include "SharedDefines.h"
 #include <array>
 
@@ -206,6 +207,9 @@ struct AVQuestState
     std::array<bool, 2> HidesCompleted = { false, false };
 
     std::array<uint8, 2> defenderTier = { AV_DEFENDER_TIER_NONE, AV_DEFENDER_TIER_NONE };
+
+    // static guards of the core that were dead when their team got an upgrade
+    GuidUnorderedSet deadStaticGuards;
 
     std::array<uint32, 2> bossPoints = { 0, 0 };
     std::array<uint32, 2> scrapTurnIns = { 0, 0 };
